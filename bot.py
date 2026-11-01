@@ -1,13 +1,10 @@
 import os
-import io
 import re
-import json
 import base64
 import logging
 import threading
 import time
 import requests
-from datetime import datetime, timezone, timedelta
 from flask import Flask
 import yfinance as yf
 
@@ -61,10 +58,10 @@ COOLDOWN_SECONDS = 7200  # 2 घंटे का कूलडाउन
 # 2. SYMBOL MAP & USER LEVELS
 # =========================================================
 TICKER_MAP = {
-    "XAUUSD": "XAUUSD=X",
-    "GOLD": "XAUUSD=X",
-    "SILVER": "XAGUSD=X",
-    "XAGUSD": "XAGUSD=X",
+    "XAUUSD": "GC=F",          # Gold Futures (Yahoo पर बिना ब्लॉक हुए स्थिर चलता है)
+    "GOLD": "GC=F",
+    "SILVER": "SI=F",
+    "XAGUSD": "SI=F",
     "EURUSD": "EURUSD=X",
     "GBPUSD": "GBPUSD=X",
     "USDJPY": "JPY=X",
@@ -72,8 +69,9 @@ TICKER_MAP = {
     "GBPJPY": "GBPJPY=X",
     "AUDUSD": "AUDUSD=X",
     "USDCAD": "CAD=X",
+    "USDCHF": "CHF=X",
     "US30": "^DJI",
-    "NAS100": "^IXIC",
+    "NAS100": "^NDX",           # Nasdaq 100 CFD / Cash Index
     "DAX40": "^GDAXI",
     "UK100": "^FTSE",
     "BTCUSD": "BTC-USD",
@@ -85,55 +83,66 @@ TICKER_MAP = {
 }
 
 USER_KEY_LEVELS = {
-    "XAUUSD": [276.436, 2561.073, 2924.338, 3213.15, 3288.019, 3401.552, 3917.805, 3959.981, 3996.199, 4231.59, 4399.14, 4519.006, 4666.543, 4868.081, 5451.16, 5602.225],
-    "EURUSD": [0.5633, 0.82311, 0.96756, 1.01829, 1.07362, 1.10763, 1.1459, 1.17075, 1.18448, 1.19227, 1.20728, 1.22827, 1.4102, 1.51442, 1.6038],
-    "GBPUSD": [1.0545, 1.1832, 1.21, 1.2709, 1.301, 1.3098, 1.314, 1.3308, 1.3402, 1.3566, 1.3673, 1.387, 1.593, 1.7191, 1.8331, 2.01, 2.1161, 2.446, 2.644],
-    "USDJPY": [76.161, 101.18, 127.22, 139.889, 146.478, 149.578, 152.206, 153.003, 156.498, 158.994, 160.201, 160.329, 163.988],
-    "EURJPY": [115.29, 134.034, 139.524, 148.617, 155.192, 167.779, 174.954, 180.965, 186.157],
-    "GBPJPY": [128.659, 157.536, 179.781, 196.201, 207.605, 213.315, 239.86, 247.393],
-    "AUDUSD": [0.49047, 0.64412, 0.68787, 0.7219, 0.80424, 0.94974, 1.10005, 1.189],
-    "USDCAD": [0.90585, 0.94469, 1.06204, 1.2013, 1.29517, 1.34818, 1.37708, 1.38291, 1.389741, 1.39812, 1.41546, 1.42964, 1.43952, 1.44514, 1.4542, 1.47937],
-    "US30": [21645.7, 28530.8, 33960.5, 36482.6, 40068.0, 44822.3, 49108.9, 50730.0, 53286.4],
-    "NAS100": [16508.4, 22339.0, 26255.1, 30678.0, 108511.9],
-    "DAX40": [8025.0, 12010.88, 13397.3, 16056.55, 21956.1, 26215.18],
-    "UK100": [7787.2, 8398.4, 8847.3, 9587.2, 9880.5, 10191.8, 10461.2, 10863.4, 10941.1],
-    "BTCUSD": [61556.58, 73669.56, 74988.74, 75633.23, 76697.17, 78251.18, 79274.78, 80240.59, 82679.42, 83628.36, 85686.88, 87345.85, 87701.49, 88982.81, 90385.0, 91193.63, 91711.6, 92668.922, 93167.85, 96916.06, 98920.67, 101245.6, 102730.93, 106474.49, 117802.73, 126192.07],
-    "ETHUSD": [1065.31, 1563.76, 1970.47, 2220.13, 2407.85, 2760.46, 3014.54, 3776.62, 4827.97],
-    "SOLUSD": [73.39, 122.76, 182.99, 209.65, 253.09],
+    "XAUUSD": [2561.07, 2924.33, 3213.15, 3401.55, 3917.80, 3959.98, 3996.19, 4004.0, 4231.59, 4399.14],
+    "EURUSD": [0.96756, 1.01829, 1.07362, 1.10763, 1.1187, 1.1459, 1.17075, 1.19227, 1.20728],
+    "GBPUSD": [1.1832, 1.2100, 1.2709, 1.3010, 1.3140, 1.3308, 1.3402, 1.3566, 1.3870],
+    "USDJPY": [139.88, 146.47, 149.57, 152.20, 153.00, 156.49, 158.99, 160.20],
+    "EURJPY": [148.61, 155.19, 167.77, 174.95, 176.19, 180.96],
+    "GBPJPY": [179.78, 196.20, 207.60, 213.31, 239.86],
+    "AUDUSD": [0.6441, 0.6878, 0.7219, 0.8042],
+    "USDCAD": [1.2951, 1.3481, 1.3770, 1.3829, 1.3981, 1.4020, 1.4154, 1.4296],
+    "USDCHF": [0.8265, 0.8450, 0.8620, 0.8850],
+    "US30": [33960.0, 36482.0, 40068.0, 44822.0, 49108.0],
+    "NAS100": [28500.0, 28900.0, 29300.0, 29500.0, 29750.0],
+    "DAX40": [16056.0, 21956.0, 26215.0],
+    "UK100": [8398.0, 8847.0, 9587.0, 10191.0],
+    "BTCUSD": [73669.0, 78251.0, 80240.0, 80750.0, 83628.0, 87345.0, 91193.0],
+    "ETHUSD": [2220.0, 2407.85, 2760.0, 3014.0],
+    "SOLUSD": [122.7, 182.9, 209.6, 253.0],
 }
 
 SPECIAL_LEVELS = {
-    "XAUUSD": [4030.0, 4062.0],
+    "XAUUSD": [4004.0, 4030.0, 4062.0],
     "BTCUSD": [80750.0],
+    "NAS100": [29500.0],
 }
 
 # =========================================================
-# 3. RELIABLE TICK & PREVIOUS DAY HIGH/LOW ENGINE
+# 3. LIVE TICK & PREVIOUS DAY HIGH/LOW ENGINE
 # =========================================================
 def get_live_tick(symbol: str) -> float:
     sym = symbol.upper()
+
+    # 1. क्रिप्टो के लिए सीधे Binance (तेज़ और सटीक)
     if sym in ["BTCUSD", "BTC", "ETHUSD", "ETH", "SOLUSD", "SOL"]:
         pair = sym.replace("USD", "") + "USDT"
         try:
-            r = requests.get(f"https://api.binance.com/api/v3/ticker/price?symbol={pair}", timeout=5)
+            r = requests.get(f"https://api.binance.com/api/v3/ticker/price?symbol={pair}", timeout=4)
             if r.status_code == 200:
-                return float(r.json().get("price", 0.0))
+                val = float(r.json().get("price", 0.0))
+                if val > 0:
+                    return val
         except Exception:
             pass
 
+    # 2. फ़ॉरेक्स / इंडेक्स / कमोडिटी के लिए Yahoo API
     ticker = TICKER_MAP.get(sym, sym)
     try:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1m&range=1d"
-        headers = {"User-Agent": "Mozilla/5.0"}
-        res = requests.get(url, headers=headers, timeout=6)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
+        res = requests.get(url, headers=headers, timeout=5)
         if res.status_code == 200:
             data = res.json()
             meta = data["chart"]["result"][0]["meta"]
-            if "regularMarketPrice" in meta and meta["regularMarketPrice"]:
-                return float(meta["regularMarketPrice"])
+            p = meta.get("regularMarketPrice")
+            if p:
+                return float(p)
     except Exception:
         pass
 
+    # 3. फ़ॉलबैक (क्रैश से बचाव)
     try:
         t = yf.Ticker(ticker)
         p = t.fast_info.last_price
@@ -172,14 +181,14 @@ def get_prev_day_high_low(symbol: str):
     return None
 
 # =========================================================
-# 4. FLASK WEB SERVER (PORT 10000)
+# 4. FLASK WEB SERVER (PORT 10000 - Render Health Check)
 # =========================================================
 flask_app = Flask(__name__)
 
 @flask_app.route("/")
-@flask_app.route("/health")
+@flask_app.route("/health", methods=["GET", "HEAD"])
 def health():
-    return "Suraj Sniper Multi-Asset Bot Online 200 OK", 200
+    return "OK", 200
 
 def run_flask_thread():
     port = int(os.environ.get("PORT", 10000))
@@ -245,42 +254,47 @@ def background_price_watcher():
                 now = time.time()
 
                 # 1. PDH / PDL चेक
-                prev_day = get_prev_day_high_low(sym)
-                if prev_day:
-                    pdh = prev_day["pdh"]
-                    pdl = prev_day["pdl"]
+                try:
+                    prev_day = get_prev_day_high_low(sym)
+                    if prev_day:
+                        pdh = prev_day["pdh"]
+                        pdl = prev_day["pdl"]
 
-                    alert_key_pdh = f"PDH_{sym}"
-                    if now - LEVEL_ALERT_COOLDOWN.get(alert_key_pdh, 0) >= COOLDOWN_SECONDS:
-                        if old_price < pdh and current_price >= pdh:
-                            msg = (
-                                f"🔴 *[PREVIOUS DAY HIGH (PDH) CROSSED!]*\n\n"
-                                f"📊 *एसेट:* {sym}\n"
-                                f"🎯 *PDH लेवल:* `{pdh}`\n"
-                                f"💰 *लाइव भाव:* `{current_price}`\n"
-                                f"📈 *दिशा:* UPWARDS (बुलिश ब्रेकआउट)"
-                            )
-                            requests.post(
-                                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                                json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
-                            )
-                            LEVEL_ALERT_COOLDOWN[alert_key_pdh] = now
+                        alert_key_pdh = f"PDH_{sym}"
+                        if now - LEVEL_ALERT_COOLDOWN.get(alert_key_pdh, 0) >= COOLDOWN_SECONDS:
+                            if old_price < pdh and current_price >= pdh:
+                                msg = (
+                                    f"🔴 *[PREVIOUS DAY HIGH (PDH) CROSSED!]*\n\n"
+                                    f"📊 *एसेट:* {sym}\n"
+                                    f"🎯 *PDH लेवल:* `{pdh}`\n"
+                                    f"💰 *लाइव भाव:* `{current_price}`\n"
+                                    f"📈 *दिशा:* UPWARDS (बुलिश ब्रेकआउट)"
+                                )
+                                requests.post(
+                                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                    json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                                    timeout=5,
+                                )
+                                LEVEL_ALERT_COOLDOWN[alert_key_pdh] = now
 
-                    alert_key_pdl = f"PDL_{sym}"
-                    if now - LEVEL_ALERT_COOLDOWN.get(alert_key_pdl, 0) >= COOLDOWN_SECONDS:
-                        if old_price > pdl and current_price <= pdl:
-                            msg = (
-                                f"🟢 *[PREVIOUS DAY LOW (PDL) CROSSED!]*\n\n"
-                                f"📊 *एसेट:* {sym}\n"
-                                f"🎯 *PDL लेवल:* `{pdl}`\n"
-                                f"💰 *लाइव भाव:* `{current_price}`\n"
-                                f"📉 *दिशा:* DOWNWARDS (बेयरिश ब्रेकडाउन)"
-                            )
-                            requests.post(
-                                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                                json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
-                            )
-                            LEVEL_ALERT_COOLDOWN[alert_key_pdl] = now
+                        alert_key_pdl = f"PDL_{sym}"
+                        if now - LEVEL_ALERT_COOLDOWN.get(alert_key_pdl, 0) >= COOLDOWN_SECONDS:
+                            if old_price > pdl and current_price <= pdl:
+                                msg = (
+                                    f"🟢 *[PREVIOUS DAY LOW (PDL) CROSSED!]*\n\n"
+                                    f"📊 *एसेट:* {sym}\n"
+                                    f"🎯 *PDL लेवल:* `{pdl}`\n"
+                                    f"💰 *लाइव भाव:* `{current_price}`\n"
+                                    f"📉 *दिशा:* DOWNWARDS (बेयरिश ब्रेकडाउन)"
+                                )
+                                requests.post(
+                                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                    json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                                    timeout=5,
+                                )
+                                LEVEL_ALERT_COOLDOWN[alert_key_pdl] = now
+                except Exception:
+                    pass
 
                 # 2. मेजर लेवल्स
                 for lvl in SPECIAL_LEVELS.get(sym, []):
@@ -294,11 +308,12 @@ def background_price_watcher():
                             f"• एसेट: *{sym}*\n"
                             f"• लेवल: `{lvl}` (मेजर स्तर)\n"
                             f"• लाइव भाव: `{current_price}`\n"
-                            f"• एक्शन: प्राइस ने मेजर लेवल को नीचे से ऊपर तोड़ा है।"
+                            f"• स्थिति: प्राइस ने मेजर लेवल को नीचे से ऊपर तोड़ा।"
                         )
                         requests.post(
                             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                             json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                            timeout=5,
                         )
                         LEVEL_ALERT_COOLDOWN[alert_key] = now
 
@@ -308,11 +323,12 @@ def background_price_watcher():
                             f"• एसेट: *{sym}*\n"
                             f"• लेवल: `{lvl}` (मेजर स्तर)\n"
                             f"• लाइव भाव: `{current_price}`\n"
-                            f"• एक्शन: प्राइस ने मेजर लेवल को ऊपर से नीचे तोड़ा है।"
+                            f"• स्थिति: प्राइस ने मेजर लेवल को ऊपर से नीचे तोड़ा।"
                         )
                         requests.post(
                             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                             json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                            timeout=5,
                         )
                         LEVEL_ALERT_COOLDOWN[alert_key] = now
 
@@ -333,6 +349,7 @@ def background_price_watcher():
                         requests.post(
                             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                             json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                            timeout=5,
                         )
                         LEVEL_ALERT_COOLDOWN[alert_key] = now
 
@@ -347,6 +364,7 @@ def background_price_watcher():
                         requests.post(
                             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                             json={"chat_id": target_chat, "text": msg, "parse_mode": "Markdown"},
+                            timeout=5,
                         )
                         LEVEL_ALERT_COOLDOWN[alert_key] = now
 
@@ -367,19 +385,31 @@ def sync_chat_id(update: Update):
         ACTIVE_CHAT_ID = str(update.effective_chat.id)
         save_chat_id(ACTIVE_CHAT_ID)
 
+def normalize_sym(raw_sym: str) -> str:
+    sym = re.sub(r"[^A-Z0-9]", "", raw_sym.upper())
+    if sym in ["GOLD"]:
+        return "XAUUSD"
+    if sym in ["BTC"]:
+        return "BTCUSD"
+    if sym in ["ETH"]:
+        return "ETHUSD"
+    if sym in ["SOL"]:
+        return "SOLUSD"
+    return sym
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sync_chat_id(update)
     msg = (
         f"🚀 *सूरज स्नाइपर लेवल ट्रैकर ऑनलाइन!*\n\n"
-        f"• आपकी चैट ID लिंक हो गई: `{ACTIVE_CHAT_ID}`\n"
+        f"• चैट ID: `{ACTIVE_CHAT_ID}`\n"
+        f"• 24/7 एक्टिव मॉनिटरिंग चालू है।\n"
         f"• PDH व PDL ट्रैकिंग सक्रिय है।\n"
-        f"• सभी नॉर्मल और मेजर लेवल्स एक्टिव हैं।\n"
         f"• 2 घंटे का स्मार्ट कूलडाउन एक्टिव है।\n\n"
         f"📌 *कमांड्स:*\n"
         f"• `/levels` : सभी एक्टिव लेवल्स देखें\n"
         f"• `/viewlevels XAUUSD` : किसी पेयर के पूरे लेवल्स देखें\n"
-        f"• `/addlevel XAUUSD 4150.5` : नॉर्मल लेवल जोड़ें\n"
-        f"• `/addmajor XAUUSD 4200.0` : मेजर लेवल जोड़ें\n"
+        f"• `/addlevel XAUUSD 4004.5` : नॉर्मल लेवल जोड़ें\n"
+        f"• `/addmajor XAUUSD 4050.0` : मेजर लेवल जोड़ें\n"
         f"• `/clearlevels XAUUSD` : लेवल्स खाली करें\n"
         f"• चार्ट की फोटो भेजें, जेमिनी पूरा एक्शन प्लान देगी।"
     )
@@ -398,9 +428,7 @@ async def levels_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def view_levels_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sync_chat_id(update)
     try:
-        sym = context.args[0].upper()
-        if sym in ["GOLD"]:
-            sym = "XAUUSD"
+        sym = normalize_sym(context.args[0])
         lvls = USER_KEY_LEVELS.get(sym, [])
         majors = SPECIAL_LEVELS.get(sym, [])
         prev = get_prev_day_high_low(sym)
@@ -422,16 +450,14 @@ async def add_normal_level_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
     sync_chat_id(update)
     try:
         args = context.args
-        sym = re.sub(r"[^A-Z0-9]", "", args[0].upper())
-        if sym in ["GOLD"]:
-            sym = "XAUUSD"
+        sym = normalize_sym(args[0])
         raw_text = "".join(args[1:])
         new_lvls = [float(x.strip()) for x in raw_text.split(",") if x.strip()]
         
         current = USER_KEY_LEVELS.get(sym, [])
         combined = sorted(list(set(current + new_lvls)))
         USER_KEY_LEVELS[sym] = combined
-        await update.message.reply_text(f"✅ *{sym}* में लेवल्स जुड़ गए (कुल {len(combined)}):\n`{new_lvls}`", parse_mode="Markdown")
+        await update.message.reply_text(f"✅ *{sym}* में नॉर्मल लेवल्स जुड़ गए:\n`{new_lvls}`", parse_mode="Markdown")
     except Exception as e:
         await update.message.reply_text(f"एरर: {e}")
 
@@ -439,9 +465,7 @@ async def add_major_level_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE
     sync_chat_id(update)
     try:
         args = context.args
-        sym = re.sub(r"[^A-Z0-9]", "", args[0].upper())
-        if sym in ["GOLD"]:
-            sym = "XAUUSD"
+        sym = normalize_sym(args[0])
         raw_text = "".join(args[1:])
         new_lvls = [float(x.strip()) for x in raw_text.split(",") if x.strip()]
         
@@ -455,18 +479,16 @@ async def add_major_level_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def clear_levels_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sync_chat_id(update)
     try:
-        sym = re.sub(r"[^A-Z0-9]", "", context.args[0].upper())
-        if sym in ["GOLD"]:
-            sym = "XAUUSD"
+        sym = normalize_sym(context.args[0])
         USER_KEY_LEVELS[sym] = []
         SPECIAL_LEVELS[sym] = []
-        await update.message.reply_text(f"🗑️ *{sym}* के सभी लेवल्स क्लियर कर दिए गए हैं।", parse_mode="Markdown")
+        await update.message.reply_text(f"🗑️ *{sym}* के सभी लेवल्स हटा दिए गए हैं।", parse_mode="Markdown")
     except Exception as e:
         await update.message.reply_text(f"एरर: {e}")
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sync_chat_id(update)
-    await update.message.reply_text("👁️ चार्ट स्कैन हो रहा है, जेमिनी एक्शन प्लान बना रही है...")
+    await update.message.reply_text("👁️ चार्ट स्कैन हो रहा है, जेमिनी एक्शन प्लान तैयार कर रही है...")
     try:
         photo_file = await update.message.photo[-1].get_file()
         image_bytes = await photo_file.download_as_bytearray()
@@ -503,11 +525,11 @@ def main():
         logger.error("TELEGRAM_BOT_TOKEN नहीं मिला!")
         return
 
-    # 1. बैकग्राउंड में Flask वेब सर्वर चलाएं (Port 10000 - Render Health Check)
+    # 1. बैकग्राउंड में Flask वेब सर्वर चलाएं (UptimeRobot पिंग के लिए)
     t_flask = threading.Thread(target=run_flask_thread, daemon=True)
     t_flask.start()
 
-    # 2. बैकग्राउंड में लेवल ट्रैकर चलाएं
+    # 2. बैकग्राउंड में लाइव प्राइस वॉचर चलाएं
     t_watcher = threading.Thread(target=background_price_watcher, daemon=True)
     t_watcher.start()
 
@@ -519,7 +541,7 @@ def main():
     except Exception as e:
         logger.warning(f"Webhook cleanup warning: {e}")
 
-    # 4. मुख्य थ्रेड (Main Thread) पर Telegram Bot चलाएं (Signal Handler एरर खत्म)
+    # 4. मुख्य थ्रेड (Main Thread) पर Telegram Bot चलाएं
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start_cmd))
