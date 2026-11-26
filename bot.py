@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import threading
 import requests
@@ -11,10 +12,10 @@ from flask import Flask
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "आपका_BOT_TOKEN_यहाँ_डालें")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "आपकी_CHAT_ID_यहाँ_डालें")
 
-# ==========================================
-# 2. आपके खुद के सटीक मुख्य लेवल्स (KEY LEVELS)
-# ==========================================
-KEY_LEVELS = {
+LEVELS_FILE = "levels.json"
+
+# डिफ़ॉल्ट लेवल्स (पहली बार चलने पर यही लोड होंगे)
+DEFAULT_LEVELS = {
     "XAUUSD": [2561.07, 2924.33, 3213.15, 3401.55, 3917.80, 3959.98, 3996.19, 4004.0, 4231.59, 4399.14],
     "EURUSD": [0.96756, 1.01829, 1.07362, 1.10763, 1.1187, 1.1459, 1.17075, 1.19227, 1.20728],
     "GBPUSD": [1.1832, 1.2100, 1.2709, 1.3010, 1.3140, 1.3308, 1.3402, 1.3566, 1.3870],
@@ -33,7 +34,6 @@ KEY_LEVELS = {
     "SOLUSD": [122.7, 182.9, 209.6, 253.0],
 }
 
-# सभी 16 पेयर्स के लिए Yahoo Finance के सही टिकर सिंबल्स
 YF_SYMBOLS = {
     "XAUUSD": "GC=F",
     "EURUSD": "EURUSD=X",
@@ -53,26 +53,143 @@ YF_SYMBOLS = {
     "SOLUSD": "SOL-USD",
 }
 
-# पिछली कीमत याद रखने के लिए (ताकि बार-बार एक ही अलर्ट न आए)
 LAST_PRICES = {}
 
 # ==========================================
-# 3. टेलीग्राम मैसेज भेजने का फंक्शन
+# 2. लेवल्स लोड और सेव करने के फंक्शन्स
 # ==========================================
-def send_telegram_alert(message: str):
+def load_levels():
+    if os.path.exists(LEVELS_FILE):
+        try:
+            with open(LEVELS_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    save_levels(DEFAULT_LEVELS)
+    return DEFAULT_LEVELS.copy()
+
+def save_levels(levels_dict):
+    try:
+        with open(LEVELS_FILE, "w") as f:
+            json.dump(levels_dict, f, indent=4)
+    except Exception as e:
+        print(f"Error saving levels: {e}")
+
+KEY_LEVELS = load_levels()
+
+# ==========================================
+# 3. टेलीग्राम मैसेज और कमांड हैंडलर
+# ==========================================
+def send_telegram_alert(message: str, chat_id: str = None):
+    target_chat = chat_id if chat_id else TELEGRAM_CHAT_ID
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
+        "chat_id": target_chat,
         "text": message,
         "parse_mode": "HTML"
     }
     try:
         requests.post(url, json=payload, timeout=10)
     except Exception as e:
-        print(f"Telegram Alert Error: {e}")
+        print(f"Telegram Send Error: {e}")
+
+def telegram_command_listener():
+    """यह लूप आपके Telegram मैसेज (/add, /del, /list, /start) पढ़ेगा"""
+    offset = None
+    # पुराना Webhook हटाएं ताकि getUpdates बिना Conflict के चले
+    try:
+        requests.get(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/deleteWebhook", timeout=10)
+    except Exception:
+        pass
+
+    while True:
+        try:
+            url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
+            params = {"timeout": 20}
+            if offset:
+                params["offset"] = offset
+
+            resp = requests.get(url, params=params, timeout=25).json()
+            if not resp.get("ok"):
+                time.sleep(5)
+                continue
+
+            for update in resp.get("result", []):
+                offset = update["update_id"] + 1
+                msg = update.get("message", {})
+                text = msg.get("text", "").strip()
+                chat_id = str(msg.get("chat", {}).get("id", ""))
+
+                # केवल आपकी अपनी Chat ID से ही कमांड स्वीकार करें
+                if chat_id != str(TELEGRAM_CHAT_ID):
+                    continue
+
+                if text.startswith("/start") or text.startswith("/help"):
+                    help_text = (
+                        "🤖 <b>Suraj Algo Key-Level Bot सक्रिय है!</b>\n\n"
+                        "<b>कमांड्स:</b>\n"
+                        "➕ <code>/add XAUUSD 4050.5</code> — नया लेवल जोड़ें\n"
+                        "➖ <code>/del XAUUSD 2561.07</code> — लेवल हटाएं\n"
+                        "📋 <code>/list</code> — सभी पेयर्स के लेवल्स देखें\n"
+                        "🔍 <code>/list XAUUSD</code> — किसी एक पेयर के लेवल्स देखें"
+                    )
+                    send_telegram_alert(help_text, chat_id)
+
+                elif text.startswith("/add"):
+                    parts = text.split()
+                    if len(parts) == 3:
+                        pair = parts[1].upper()
+                        try:
+                            val = float(parts[2])
+                            if pair not in KEY_LEVELS:
+                                KEY_LEVELS[pair] = []
+                            if val not in KEY_LEVELS[pair]:
+                                KEY_LEVELS[pair].append(val)
+                                KEY_LEVELS[pair].sort()
+                                save_levels(KEY_LEVELS)
+                                send_telegram_alert(f"✅ <b>{pair}</b> में नया लेवल <b>{val}</b> जोड़ दिया गया है।", chat_id)
+                            else:
+                                send_telegram_alert(f"⚠️ <b>{pair}</b> में <b>{val}</b> पहले से मौजूद है।", chat_id)
+                        except ValueError:
+                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/add XAUUSD 4050.5</code>", chat_id)
+                    else:
+                        send_telegram_alert("❌ सही फॉर्मेट: <code>/add XAUUSD 4050.5</code>", chat_id)
+
+                elif text.startswith("/del"):
+                    parts = text.split()
+                    if len(parts) == 3:
+                        pair = parts[1].upper()
+                        try:
+                            val = float(parts[2])
+                            if pair in KEY_LEVELS and val in KEY_LEVELS[pair]:
+                                KEY_LEVELS[pair].remove(val)
+                                save_levels(KEY_LEVELS)
+                                send_telegram_alert(f"🗑️ <b>{pair}</b> से लेवल <b>{val}</b> हटा दिया गया है।", chat_id)
+                            else:
+                                send_telegram_alert(f"⚠️ <b>{pair}</b> में <b>{val}</b> नहीं मिला।", chat_id)
+                        except ValueError:
+                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/del XAUUSD 2561.07</code>", chat_id)
+                    else:
+                        send_telegram_alert("❌ सही फॉर्मेट: <code>/del XAUUSD 2561.07</code>", chat_id)
+
+                elif text.startswith("/list"):
+                    parts = text.split()
+                    if len(parts) == 2:
+                        pair = parts[1].upper()
+                        lvls = KEY_LEVELS.get(pair, [])
+                        send_telegram_alert(f"📊 <b>{pair} लेवल्स:</b>\n{lvls}", chat_id)
+                    else:
+                        lines = ["📋 <b>मौजूदा सभी Key Levels:</b>\n"]
+                        for p, l in KEY_LEVELS.items():
+                            lines.append(f"• <b>{p}:</b> {l}")
+                        send_telegram_alert("\n".join(lines), chat_id)
+
+        except Exception as e:
+            print(f"Command listener error: {e}")
+            time.sleep(5)
 
 # ==========================================
-# 4. लाइव प्राइस चेक करने का फंक्शन
+# 4. लाइव प्राइस और KEY LEVELS स्कैनर
 # ==========================================
 def get_live_price(yf_symbol: str) -> float:
     try:
@@ -84,28 +201,23 @@ def get_live_price(yf_symbol: str) -> float:
         print(f"Price fetch error ({yf_symbol}): {e}")
     return 0.0
 
-# ==========================================
-# 5. केवल आपके KEY LEVELS की चेकिंग
-# ==========================================
 def check_key_levels():
-    for asset, levels in KEY_LEVELS.items():
+    for asset, levels in list(KEY_LEVELS.items()):
         yf_sym = YF_SYMBOLS.get(asset)
-        if not yf_sym:
+        if not yf_sym or not levels:
             continue
 
         curr_price = get_live_price(yf_sym)
         if curr_price <= 0:
             continue
 
-        # पहली बार चलने पर सिर्फ वर्तमान भाव सेव करें
         if asset not in LAST_PRICES:
             LAST_PRICES[asset] = curr_price
             continue
 
         prev_price = LAST_PRICES[asset]
 
-        for lvl in levels:
-            # 1. नीचे से ऊपर क्रॉसिंग (Bullish Cross)
+        for lvl in list(levels):
             if prev_price < lvl <= curr_price:
                 msg = (
                     f"🟢 <b>[KEY LEVEL BULLISH CROSS]</b>\n\n"
@@ -116,7 +228,6 @@ def check_key_levels():
                 )
                 send_telegram_alert(msg)
 
-            # 2. ऊपर से नीचे क्रॉसिंग (Bearish Cross)
             elif prev_price > lvl >= curr_price:
                 msg = (
                     f"🔴 <b>[KEY LEVEL BEARISH CROSS]</b>\n\n"
@@ -127,35 +238,37 @@ def check_key_levels():
                 )
                 send_telegram_alert(msg)
 
-        # नया भाव अपडेट करें ताकि दोबारा वही अलर्ट न आए
         LAST_PRICES[asset] = curr_price
 
-# ==========================================
-# 6. 24/7 बैकग्राउंड लूप और Render वेब सर्वर
-# ==========================================
 def scanner_loop():
-    print("Suraj Key-Level Alert Bot Started (16 Pairs, No PDH/PDL)...")
+    print("Suraj Key-Level Alert Bot Started with Telegram Commands...")
     while True:
         try:
             check_key_levels()
-            time.sleep(25)  # 16 पेयर्स हैं, इसलिए हर 25 सेकंड में एक पूरा राउंड लेगा
+            time.sleep(25)
         except Exception as e:
             print(f"Scanner loop error: {e}")
             time.sleep(10)
 
+# ==========================================
+# 5. Render वेब सर्वर और स्टार्टअप
+# ==========================================
 app = Flask(__name__)
 
 @app.route("/")
+@app.route("/health")
 def home():
-    return {
-        "status": "Active",
-        "monitored_pairs": len(KEY_LEVELS),
-        "mode": "Key Levels Only (No PDH/PDL)"
-    }
+    return {"status": "Active", "pairs": len(KEY_LEVELS)}
 
 if __name__ == "__main__":
-    t = threading.Thread(target=scanner_loop, daemon=True)
-    t.start()
+    # 1. टेलीग्राम कमांड सुनने वाला थ्रेड
+    t_cmd = threading.Thread(target=telegram_command_listener, daemon=True)
+    t_cmd.start()
 
+    # 2. प्राइस स्कैनर थ्रेड
+    t_scan = threading.Thread(target=scanner_loop, daemon=True)
+    t_scan.start()
+
+    # 3. वेब सर्वर (ताकि Render पर 24/7 लाइव रहे)
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
