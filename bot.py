@@ -78,7 +78,7 @@ def save_levels(levels_dict):
 KEY_LEVELS = load_levels()
 
 # ==========================================
-# 3. टेलीग्राम मैसेज और कमांड हैंडलर
+# 3. टेलीग्राम मैसेज और मल्टी-लेवल कमांड हैंडलर
 # ==========================================
 def send_telegram_alert(message: str, chat_id: str = None):
     if not TELEGRAM_BOT_TOKEN:
@@ -107,7 +107,7 @@ def telegram_command_listener():
     except Exception:
         pass
 
-    print("Telegram Command Listener Active...")
+    print("Telegram Command Listener Active (Multi-Level Support)...")
     while True:
         try:
             url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
@@ -130,10 +130,10 @@ def telegram_command_listener():
                 if not text:
                     continue
 
-                # सुरक्षा चेक: यदि Chat ID मैच नहीं हुई तो यूज़र को उसकी असली ID दिखा दे
+                # सुरक्षा चेक: केवल आपकी अपनी Chat ID से ही कमांड स्वीकार करें
                 if TELEGRAM_CHAT_ID and chat_id != TELEGRAM_CHAT_ID:
                     send_telegram_alert(
-                        f"⚠️ <b>Unauthorized Chat ID!</b>\nआपकी असली Chat ID: <code>{chat_id}</code>\nइसे Render के Environment में <code>TELEGRAM_CHAT_ID</code> में सेव करें।",
+                        f"⚠️ <b>Unauthorized Chat ID!</b>\nआपकी असली Chat ID: <code>{chat_id}</code>",
                         chat_id
                     )
                     continue
@@ -141,50 +141,60 @@ def telegram_command_listener():
                 if text.startswith("/start") or text.startswith("/help"):
                     help_text = (
                         "🤖 <b>Suraj Algo Key-Level Bot सक्रिय है!</b>\n\n"
-                        "<b>उपलब्ध कमांड्स:</b>\n"
-                        "➕ <code>/add EURJPY 175.851</code> — नया लेवल जोड़ें\n"
-                        "➖ <code>/del XAUUSD 2561.07</code> — पुराना लेवल हटाएं\n"
+                        "<b>उपलब्ध कमांड्स (एक या एक साथ कई लेवल्स):</b>\n"
+                        "➕ <code>/add BTCUSD 58252, 56602, 66000</code> — नए लेवल्स जोड़ें\n"
+                        "➖ <code>/del BTCUSD 58252, 56602</code> — लेवल्स हटाएं\n"
                         "📋 <code>/list</code> — सभी 16 पेयर्स के लेवल्स देखें\n"
                         "🔍 <code>/list XAUUSD</code> — किसी एक पेयर के लेवल्स देखें"
                     )
                     send_telegram_alert(help_text, chat_id)
 
                 elif text.startswith("/add"):
-                    parts = text.split()
+                    parts = text.split(maxsplit=2)
                     if len(parts) == 3:
                         pair = parts[1].upper()
+                        raw_nums = parts[2].replace(",", " ").split()
+                        added = []
                         try:
-                            val = float(parts[2])
                             if pair not in KEY_LEVELS:
                                 KEY_LEVELS[pair] = []
-                            if val not in KEY_LEVELS[pair]:
-                                KEY_LEVELS[pair].append(val)
+                            for item in raw_nums:
+                                val = float(item)
+                                if val not in KEY_LEVELS[pair]:
+                                    KEY_LEVELS[pair].append(val)
+                                    added.append(val)
+                            if added:
                                 KEY_LEVELS[pair].sort()
                                 save_levels(KEY_LEVELS)
-                                send_telegram_alert(f"✅ <b>{pair}</b> में नया लेवल <b>{val}</b> जोड़ दिया गया है।", chat_id)
+                                send_telegram_alert(f"✅ <b>{pair}</b> में नए लेवल्स जोड़े गए: <b>{added}</b>", chat_id)
                             else:
-                                send_telegram_alert(f"⚠️ <b>{pair}</b> में <b>{val}</b> पहले से मौजूद है।", chat_id)
+                                send_telegram_alert(f"⚠️ ये लेवल्स <b>{pair}</b> में पहले से मौजूद हैं।", chat_id)
                         except ValueError:
-                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/add EURJPY 175.851</code>", chat_id)
+                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/add BTCUSD 58252, 56602</code>", chat_id)
                     else:
-                        send_telegram_alert("❌ सही फॉर्मेट: <code>/add EURJPY 175.851</code>", chat_id)
+                        send_telegram_alert("❌ सही फॉर्मेट: <code>/add BTCUSD 58252, 56602</code>", chat_id)
 
                 elif text.startswith("/del"):
-                    parts = text.split()
+                    parts = text.split(maxsplit=2)
                     if len(parts) == 3:
                         pair = parts[1].upper()
+                        raw_nums = parts[2].replace(",", " ").split()
+                        removed = []
                         try:
-                            val = float(parts[2])
-                            if pair in KEY_LEVELS and val in KEY_LEVELS[pair]:
-                                KEY_LEVELS[pair].remove(val)
+                            for item in raw_nums:
+                                val = float(item)
+                                if pair in KEY_LEVELS and val in KEY_LEVELS[pair]:
+                                    KEY_LEVELS[pair].remove(val)
+                                    removed.append(val)
+                            if removed:
                                 save_levels(KEY_LEVELS)
-                                send_telegram_alert(f"🗑️ <b>{pair}</b> से लेवल <b>{val}</b> हटा दिया गया है।", chat_id)
+                                send_telegram_alert(f"🗑️ <b>{pair}</b> से लेवल्स हटाए गए: <b>{removed}</b>", chat_id)
                             else:
-                                send_telegram_alert(f"⚠️ <b>{pair}</b> में <b>{val}</b> नहीं मिला।", chat_id)
+                                send_telegram_alert(f"⚠️ इनमें से कोई भी लेवल <b>{pair}</b> में नहीं मिला।", chat_id)
                         except ValueError:
-                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/del XAUUSD 2561.07</code>", chat_id)
+                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/del BTCUSD 58252, 56602</code>", chat_id)
                     else:
-                        send_telegram_alert("❌ सही फॉर्मेट: <code>/del XAUUSD 2561.07</code>", chat_id)
+                        send_telegram_alert("❌ सही फॉर्मेट: <code>/del BTCUSD 58252, 56602</code>", chat_id)
 
                 elif text.startswith("/list"):
                     parts = text.split()
