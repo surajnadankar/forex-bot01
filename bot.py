@@ -7,14 +7,14 @@ import yfinance as yf
 from flask import Flask
 
 # ==========================================
-# 1. टेलीग्राम और लाइव सेटिंग्स
+# 1. टेलीग्राम और लाइव सेटिंग्स (Render Environment से लेगा)
 # ==========================================
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "आपका_BOT_TOKEN_यहाँ_डालें")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "आपकी_CHAT_ID_यहाँ_डालें")
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 LEVELS_FILE = "levels.json"
 
-# डिफ़ॉल्ट लेवल्स (पहली बार चलने पर यही लोड होंगे)
+# आपके सभी 16 पेयर्स के डिफ़ॉल्ट लेवल्स
 DEFAULT_LEVELS = {
     "XAUUSD": [2561.07, 2924.33, 3213.15, 3401.55, 3917.80, 3959.98, 3996.19, 4004.0, 4231.59, 4399.14],
     "EURUSD": [0.96756, 1.01829, 1.07362, 1.10763, 1.1187, 1.1459, 1.17075, 1.19227, 1.20728],
@@ -81,6 +81,9 @@ KEY_LEVELS = load_levels()
 # 3. टेलीग्राम मैसेज और कमांड हैंडलर
 # ==========================================
 def send_telegram_alert(message: str, chat_id: str = None):
+    if not TELEGRAM_BOT_TOKEN:
+        print("Error: TELEGRAM_BOT_TOKEN missing!")
+        return
     target_chat = chat_id if chat_id else TELEGRAM_CHAT_ID
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
@@ -94,14 +97,17 @@ def send_telegram_alert(message: str, chat_id: str = None):
         print(f"Telegram Send Error: {e}")
 
 def telegram_command_listener():
-    """यह लूप आपके Telegram मैसेज (/add, /del, /list, /start) पढ़ेगा"""
     offset = None
-    # पुराना Webhook हटाएं ताकि getUpdates बिना Conflict के चले
+    if not TELEGRAM_BOT_TOKEN:
+        print("Command listener stopped: No Bot Token found.")
+        return
+
     try:
         requests.get(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/deleteWebhook", timeout=10)
     except Exception:
         pass
 
+    print("Telegram Command Listener Active...")
     while True:
         try:
             url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
@@ -111,6 +117,7 @@ def telegram_command_listener():
 
             resp = requests.get(url, params=params, timeout=25).json()
             if not resp.get("ok"):
+                print(f"Telegram API Warning: {resp}")
                 time.sleep(5)
                 continue
 
@@ -120,17 +127,24 @@ def telegram_command_listener():
                 text = msg.get("text", "").strip()
                 chat_id = str(msg.get("chat", {}).get("id", ""))
 
-                # केवल आपकी अपनी Chat ID से ही कमांड स्वीकार करें
-                if chat_id != str(TELEGRAM_CHAT_ID):
+                if not text:
+                    continue
+
+                # सुरक्षा चेक: यदि Chat ID मैच नहीं हुई तो यूज़र को उसकी असली ID दिखा दे
+                if TELEGRAM_CHAT_ID and chat_id != TELEGRAM_CHAT_ID:
+                    send_telegram_alert(
+                        f"⚠️ <b>Unauthorized Chat ID!</b>\nआपकी असली Chat ID: <code>{chat_id}</code>\nइसे Render के Environment में <code>TELEGRAM_CHAT_ID</code> में सेव करें।",
+                        chat_id
+                    )
                     continue
 
                 if text.startswith("/start") or text.startswith("/help"):
                     help_text = (
                         "🤖 <b>Suraj Algo Key-Level Bot सक्रिय है!</b>\n\n"
-                        "<b>कमांड्स:</b>\n"
-                        "➕ <code>/add XAUUSD 4050.5</code> — नया लेवल जोड़ें\n"
-                        "➖ <code>/del XAUUSD 2561.07</code> — लेवल हटाएं\n"
-                        "📋 <code>/list</code> — सभी पेयर्स के लेवल्स देखें\n"
+                        "<b>उपलब्ध कमांड्स:</b>\n"
+                        "➕ <code>/add EURJPY 175.851</code> — नया लेवल जोड़ें\n"
+                        "➖ <code>/del XAUUSD 2561.07</code> — पुराना लेवल हटाएं\n"
+                        "📋 <code>/list</code> — सभी 16 पेयर्स के लेवल्स देखें\n"
                         "🔍 <code>/list XAUUSD</code> — किसी एक पेयर के लेवल्स देखें"
                     )
                     send_telegram_alert(help_text, chat_id)
@@ -151,9 +165,9 @@ def telegram_command_listener():
                             else:
                                 send_telegram_alert(f"⚠️ <b>{pair}</b> में <b>{val}</b> पहले से मौजूद है।", chat_id)
                         except ValueError:
-                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/add XAUUSD 4050.5</code>", chat_id)
+                            send_telegram_alert("❌ गलत नंबर! उदाहरण: <code>/add EURJPY 175.851</code>", chat_id)
                     else:
-                        send_telegram_alert("❌ सही फॉर्मेट: <code>/add XAUUSD 4050.5</code>", chat_id)
+                        send_telegram_alert("❌ सही फॉर्मेट: <code>/add EURJPY 175.851</code>", chat_id)
 
                 elif text.startswith("/del"):
                     parts = text.split()
@@ -197,8 +211,8 @@ def get_live_price(yf_symbol: str) -> float:
         data = ticker.history(period="1d", interval="1m")
         if not data.empty:
             return round(float(data["Close"].iloc[-1]), 5)
-    except Exception as e:
-        print(f"Price fetch error ({yf_symbol}): {e}")
+    except Exception:
+        pass
     return 0.0
 
 def check_key_levels():
@@ -241,7 +255,7 @@ def check_key_levels():
         LAST_PRICES[asset] = curr_price
 
 def scanner_loop():
-    print("Suraj Key-Level Alert Bot Started with Telegram Commands...")
+    print("Suraj Key-Level Alert Bot Started (Clean Mode)...")
     while True:
         try:
             check_key_levels()
@@ -261,14 +275,11 @@ def home():
     return {"status": "Active", "pairs": len(KEY_LEVELS)}
 
 if __name__ == "__main__":
-    # 1. टेलीग्राम कमांड सुनने वाला थ्रेड
     t_cmd = threading.Thread(target=telegram_command_listener, daemon=True)
     t_cmd.start()
 
-    # 2. प्राइस स्कैनर थ्रेड
     t_scan = threading.Thread(target=scanner_loop, daemon=True)
     t_scan.start()
 
-    # 3. वेब सर्वर (ताकि Render पर 24/7 लाइव रहे)
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
